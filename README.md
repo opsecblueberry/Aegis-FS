@@ -1,51 +1,42 @@
-# Kernel-Native Forensic Evasion (Minifilter Suite)
+# Aegis-FS — Kernel-Native Forensic Artifact Interception (Research PoC)
 
-**Author:** opsecblueberry
+**Author:** opsecblueberry  
 **License:** GPL-3.0
 
-## State of the Evasion Scene
+## Overview
 
-Let's address the current scene: 99% of the "forensic bypasses" sold on Discord are absolute garbage. 
-They rely on pasting decade-old vulnerable drivers (like `capcom.sys` or `gdrv.sys`), 
-clearing the entire `Prefetch` folder, or wiping the `Amcache` via batch scripts. 
+Most naive anti-forensic approaches rely on post-execution cleanup (deleting `.pf` files, clearing `Amcache.hve`, or wiping the USN Journal). From a DFIR perspective, destructive cleanup is trivial to detect: missing or truncated logs are high-confidence indicators of tampering on their own.
 
-These are not bypasses. They are massive red flags. 
-Any decent forensic analyst or EDR will flag an empty `Amcache` or a wiped `Prefetch` folder instantly. 
-The absence of logs is the loudest log you can leave behind. If your "bypass" relies on post-execution cleaning, you are doing it wrong.
+**Aegis-FS** is a Windows Kernel research Proof-of-Concept exploring **pre-recording artifact interception** using documented Ring-0 filter frameworks (`FltMgr.sys`, `CmRegisterCallbackEx`, and `ObRegisterCallbacks`) rather than noisy post-execution deletion or unsupported SSDT/inline kernel hooks.
 
+---
 
-## The Real Architecture
+## Architecture & Kernel Mechanisms
 
-This project demonstrates how actual evasion works at Ring-0. 
-It leverages native Windows Kernel architecture (`FltMgr.sys`) to manipulate the File System and Registry *before* telemetry or forensic artifacts 
-can even be generated. It does not clean logs; it prevents reality from being recorded.
+* **Prefetch Interception (`IRP_MJ_CREATE` via `FltMgr`):**  
+  Intercepts targeted `IRP_MJ_CREATE` requests directed at `.pf` artifact paths and denies creation (`STATUS_ACCESS_DENIED`) for specific targets while leaving normal OS Prefetch activity intact.
 
+* **USN Journal Filtering (`IRP_MJ_FILE_SYSTEM_CONTROL`):**  
+  Hooks `FSCTL` queries against `$UsnJrnl:$J` to filter targeted file records on-the-fly when user-mode tools query the journal through the live filesystem stack.  
+  *Limitation:* this only affects **live** `FSCTL`-based queries; raw volume/partition acquisition or direct raw NTFS parsing (e.g., offline disk imaging or FTK Imager reading raw sectors/MFT directly) bypasses `FltMgr` and exposes the underlying on-disk records.
 
-### Deep-Dive Capabilities:
+* **Registry / Amcache Interception (`CmRegisterCallbackEx`):**  
+  Uses `RegNtPostEnumerateKey` callbacks to dynamically filter targeted registry subkeys (such as `Amcache` entries) during enumeration without modifying or deleting the underlying hive on disk.
 
-**Prefetch Spoofing (`IRP_MJ_CREATE`):** Instead of deleting `.pf` files (which triggers alerts), 
-the Minifilter intercepts the exact `IRP_MJ_CREATE` request meant for targeted executables and returns `STATUS_ACCESS_DENIED` to the OS tracer. 
-The system runs normally, but the target leaves no Prefetch trace.
+* **Handle Access Stripping (`ObRegisterCallbacks`):**  
+  Dynamically strips `PROCESS_VM_READ` and `PROCESS_VM_WRITE` rights during handle creation/duplication for protected target processes without relying on PatchGuard-incompatible hooks.
 
-**USN Journal Bypassing (`IRP_MJ_FILE_SYSTEM_CONTROL`): 
-Most forensic tools (like FTK Imager) rely on the `$J` (USN Journal) to rebuild file history. 
-This filter intercepts `FSCTL` queries to the Journal and surgically removes targeted file entries on-the-fly. The MFT is bypassed entirely.
+---
 
-**Amcache / Registry Evasion (`CmRegisterCallbackEx`):
-No more deleting registry hives. The driver uses `RegNtPostEnumerateKey` with `STATUS_CALLBACK_BYPASS` to dynamically hide specific Amcache entries.
-If RegEdit or an EDR tries to enumerate the keys, the Kernel lies to them and says the key doesn't exist.
+## Defensive & Detection Perspective
 
+Understanding how Ring-0 filter frameworks can be abused is essential for building resilient DFIR detection. Although this approach avoids destructive log wiping, it still leaves verifiable kernel-level indicators in physical RAM (e.g., registered minifilter instances in `FLTMGR!FltGlobals`, callback arrays in `CmCallbackListHead` / `ObType->CallbackList`, and driver load/unload traces in `PsLoadedModuleList`, `PiDDBCacheTable`, and `MmUnloadedDrivers`).
 
-**Process Obfuscation (`ObRegisterCallbacks`): 
-Strips `PROCESS_VM_READ` and `PROCESS_VM_WRITE` dynamically during handle creation. 
-Protects the target process memory without using noisy SSDT hooks.
+---
 
+## Disclaimer
 
-## Notice
-
-Released for advanced Windows Internals research. No pre-compiled binaries. No instructions on bypassing DSE.
-
-*If you copy-paste this into your 20$ Discord P2C without understanding how an IRP hook works, you are just proving my point.*
-
-
-
+This repository is published strictly for **Windows Internals and DFIR research**.
+- No pre-compiled binaries are provided.
+- No Driver Signature Enforcement (DSE) bypasses or loading instructions are included.
+- Use only in isolated, authorized lab environments (e.g., test-signing VMs).
